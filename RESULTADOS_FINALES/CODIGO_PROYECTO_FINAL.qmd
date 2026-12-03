@@ -1,0 +1,177 @@
+# 13. Heterocedasticidad
+
+**¿La varianza de los errores es constante (homocedasticidad) o cambia entre países (heterocedasticidad)?**
+Se revisa contra el PIB del socio, porque los países tienen tamaños muy distintos.
+
+```{r}
+# ---- 13. HETEROCEDASTICIDAD ----
+n    <- nrow(datos)
+e    <- resid(modelo)     # residuos del modelo
+yhat <- fitted(modelo)    # valores estimados de ln_expo
+
+# Fórmula del modelo (se usa en varias pruebas)
+f <- ln_expo ~ ln_pib + ln_dist + tlc + idioma + ln_lpi
+```
+
+**PRUEBA DE PARK: ln(e²) contra ln(PIB)**
+
+```{r}
+park <- lm(log(e^2) ~ ln_pib, data = datos)
+summary(park)$coefficients    # si p < 0.05 en ln_pib -> heterocedasticidad
+```
+
+**PRUEBA DE GLEJSER: |e| contra ln(PIB)**
+
+```{r}
+glejser <- lm(abs(e) ~ ln_pib, data = datos)
+summary(glejser)$coefficients # si p < 0.05 en ln_pib -> heterocedasticidad
+```
+
+**PRUEBA DE CORRELACIÓN DE RANGOS DE SPEARMAN: |e| contra ln(PIB)**
+
+```{r}
+rs <- cor(abs(e), datos$ln_pib, method = "spearman")
+t_s <- rs * sqrt(n - 2) / sqrt(1 - rs^2)
+p_s <- 2 * pt(-abs(t_s), df = n - 2)
+c(rs = rs, t = t_s, p = p_s)  # si p < 0.05 -> heterocedasticidad
+```
+
+**PRUEBA DE GOLDFELD-QUANDT (ordenando por PIB y quitando 23 países del centro)**
+
+```{r}
+ordenados <- datos[order(datos$ln_pib), ]
+c_omitidas <- 23
+m <- (n - c_omitidas) / 2
+grupo_chicos  <- ordenados[1:floor(m), ]                  # economías pequeñas
+grupo_grandes <- ordenados[(n - floor(m) + 1):n, ]       # economías grandes
+
+reg_chicos  <- lm(f, data = grupo_chicos)
+reg_grandes <- lm(f, data = grupo_grandes)
+
+var_chicos  <- sum(resid(reg_chicos)^2)  / reg_chicos$df.residual
+var_grandes <- sum(resid(reg_grandes)^2) / reg_grandes$df.residual
+
+# lambda = varianza mayor / varianza menor
+lambda <- var_chicos / var_grandes
+p_gq   <- pf(lambda, reg_chicos$df.residual, reg_grandes$df.residual, lower.tail = FALSE)
+c(lambda = lambda, p = p_gq)  # si p < 0.05 -> heterocedasticidad
+```
+
+**PRUEBA DE BREUSCH-PAGAN-GODFREY**
+
+```{r}
+sigma2 <- sum(e^2) / n
+p_i    <- e^2 / sigma2
+aux_bpg <- lm(p_i ~ ln_pib + ln_dist + tlc + idioma + ln_lpi, data = datos)
+SCE   <- sum((fitted(aux_bpg) - mean(p_i))^2)   # suma de cuadrados explicada
+theta <- SCE / 2
+p_bpg <- pchisq(theta, df = 5, lower.tail = FALSE)
+c(theta = theta, p = p_bpg)   # si p < 0.05 -> heterocedasticidad
+```
+
+**PRUEBA DE WHITE (con cuadrados y productos cruzados)**
+
+```{r}
+aux_white <- lm(I(e^2) ~ (ln_pib + ln_dist + tlc + idioma + ln_lpi)^2 +
+                  I(ln_pib^2) + I(ln_dist^2) + I(ln_lpi^2), data = datos)
+gl_white <- sum(!is.na(coef(aux_white))) - 1
+nR2      <- n * summary(aux_white)$r.squared
+p_white  <- pchisq(nR2, df = gl_white, lower.tail = FALSE)
+c(nR2 = nR2, gl = gl_white, p = p_white)  # si p < 0.05 -> heterocedasticidad
+```
+
+**PRUEBA DE KOENKER-BASSETT: e² contra Ŷ²**
+
+```{r}
+kb <- lm(I(e^2) ~ I(yhat^2))
+summary(kb)$coefficients      # si p < 0.05 en I(yhat^2) -> heterocedasticidad
+```
+
+**CORRECCIÓN: ERRORES ESTÁNDAR ROBUSTOS DE WHITE (HC1)**
+
+```{r}
+X    <- model.matrix(modelo)
+XtXi <- solve(t(X) %*% X)
+V_rob <- XtXi %*% t(X) %*% diag(e^2) %*% X %*% XtXi * n / (n - ncol(X))
+ee_rob <- sqrt(diag(V_rob))
+t_rob  <- coef(modelo) / ee_rob
+p_rob  <- 2 * pt(-abs(t_rob), df = n - ncol(X))
+round(cbind(coef = coef(modelo),
+            ee_MCO = summary(modelo)$coefficients[, 2],
+            ee_robusto = ee_rob, t_robusto = t_rob, p_robusto = p_rob), 4)
+```
+
+# 14. Prueba de Chow
+
+**¿El modelo es igual para los países de América que para el resto del mundo?**
+
+```{r}
+# ---- 14. PRUEBA DE CHOW: AMÉRICA vs. RESTO DEL MUNDO ----
+america <- c("ARG","ATG","BHS","BLZ","BMU","BOL","BRA","BRB","CAN","CHL","COL",
+             "CRI","CUB","CUW","DMA","DOM","ECU","GRD","GTM","GUY","HND","HTI",
+             "JAM","KNA","LCA","NIC","PAN","PER","PRY","SLV","SUR","TCA","TTO",
+             "URY","USA","VCT","VEN","VGB","ABW","MSR","PRI","CYM")
+datos$america <- as.integer(datos$iso3 %in% america)
+table(datos$america)          # países de América (1) y del resto (0)
+
+reg_america <- lm(f, data = datos[datos$america == 1, ])
+reg_resto   <- lm(f, data = datos[datos$america == 0, ])
+round(cbind(America = coef(reg_america), Resto = coef(reg_resto)), 4)
+
+SCR_R <- sum(resid(modelo)^2)                                  # modelo completo
+SCR_U <- sum(resid(reg_america)^2) + sum(resid(reg_resto)^2)  # dos modelos
+k <- length(coef(modelo))
+F_chow <- ((SCR_R - SCR_U) / k) / (SCR_U / (n - 2 * k))
+p_chow <- pf(F_chow, k, n - 2 * k, lower.tail = FALSE)
+c(F = F_chow, gl1 = k, gl2 = n - 2 * k, p = p_chow)  # si p < 0.05 -> hay cambio estructural
+```
+
+# 15. Modelo LOGIT
+
+**¿Qué hace más probable que un país tenga TLC con México?**
+
+```{r}
+# ---- 15. LOGIT: PROBABILIDAD DE TENER TLC CON MÉXICO ----
+logit <- glm(tlc ~ ln_pib + ln_dist + ln_lpi + idioma,
+             data = datos, family = binomial(link = "logit"))
+summary(logit)
+
+# Razones de momios (odds ratios)
+round(exp(coef(logit)), 4)
+
+# R2 de McFadden y prueba de razón de verosimilitud
+R2_McFadden <- 1 - logit$deviance / logit$null.deviance
+LR   <- logit$null.deviance - logit$deviance
+p_LR <- pchisq(LR, df = 4, lower.tail = FALSE)
+c(R2_McFadden = R2_McFadden, LR = LR, p = p_LR)
+```
+
+**MATRIZ DE CONFUSIÓN E INDICADORES DE RENDIMIENTO (umbral 0.5)**
+
+```{r}
+prob <- fitted(logit)
+pred <- as.integer(prob >= 0.5)
+matriz <- table(Real = datos$tlc, Predicho = pred)
+matriz
+
+VP <- matriz["1", "1"]; VN <- matriz["0", "0"]
+FP <- matriz["0", "1"]; FN <- matriz["1", "0"]
+exactitud     <- (VP + VN) / n
+precision     <- VP / (VP + FP)
+sensibilidad  <- VP / (VP + FN)
+especificidad <- VN / (VN + FP)
+F1            <- 2 * precision * sensibilidad / (precision + sensibilidad)
+round(c(exactitud = exactitud, precision = precision, sensibilidad = sensibilidad,
+        especificidad = especificidad, F1 = F1), 4)
+```
+
+# 16. Regresión polinomial
+
+**¿El efecto de la distancia es lineal o curvo?**
+
+```{r}
+# ---- 16. REGRESIÓN POLINOMIAL ----
+polinomial <- lm(ln_expo ~ ln_pib + ln_dist + I(ln_dist^2) + tlc + idioma + ln_lpi,
+                 data = datos)
+summary(polinomial)$coefficients  # si ln_dist^2 no es significativo -> la forma lineal (log-log) es adecuada
+```
